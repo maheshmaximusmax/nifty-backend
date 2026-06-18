@@ -36,9 +36,9 @@ app.use(express.json());
 
 const CFG = {
   groww: {
-    apiKey: eyJraWQiOiJaTUtjVXciLCJhbGciOiJFUzI1NiJ9.eyJleHAiOjI1NzAxMjIzNDQsImlhdCI6MTc4MTcyMjM0NCwibmJmIjoxNzgxNzIyMzQ0LCJzdWIiOiJ7XCJ0b2tlblJlZklkXCI6XCIzZDdmMjA4NS1mZTMyLTRhODctOTJlYS0xNzJmMzJkMTZjMGJcIixcInZlbmRvckludGVncmF0aW9uS2V5XCI6XCJlMzFmZjIzYjA4NmI0MDZjODg3NGIyZjZkODQ5NTMxM1wiLFwidXNlckFjY291bnRJZFwiOlwiYWVjNGFmMGQtMDdlZC00YzI3LTg2ZTgtZmVhMzYzZmJkOWE2XCIsXCJkZXZpY2VJZFwiOlwiMmRlMzc5MDctMzA3YS01Y2FjLTkyOWUtM2UwNzY0ZTFlOGViXCIsXCJzZXNzaW9uSWRcIjpcImY2NzgwMmZmLWZkNmItNDg3Ni05NDQ4LTM1NTI1MTFhYTUwM1wiLFwiYWRkaXRpb25hbERhdGFcIjpcIno1NC9NZzltdjE2WXdmb0gvS0EwYkcyWDBZcHNXZmNscHk5d0NDQk54TkZSTkczdTlLa2pWZDNoWjU1ZStNZERhWXBOVi9UOUxIRmtQejFFQisybTdRPT1cIixcInJvbGVcIjpcImF1dGgtdG90cFwiLFwic291cmNlSXBBZGRyZXNzXCI6XCIyNDA5OjQwYzE6MTEwZjo4NGRlOjM0NTE6ZmZkMToxZDVmOjRjZGMsMTYyLjE1OC4yMzUuMjA2LDM1LjI0MS4yMy4xMjNcIixcInR3b0ZhRXhwaXJ5VHNcIjoyNTcwMTIyMzQ0NDY4LFwidmVuZG9yTmFtZVwiOlwiZ3Jvd3dBcGlcIn0iLCJpc3MiOiJhcGV4LWF1dGgtcHJvZC1hcHAifQ.axhEOErYyPDCd0LSh14SWKBKpjeno-Dr0_gP2uoEjo13RT-SLib5DmUxM_fsF7vSJpjz_CUbRE_KAMqKznSs0g|| '',
-    totpSecret: FPUCDL4ENICSCIRPTUZLTHHUNMFJYZES || '',
-    secret: Gw$8NFRF0El!3HB*GHFEq%XPyLLQ#gdJ || '',
+    apiKey: process.env.GROWW_API_KEY || '',
+    totpSecret: process.env.GROWW_TOTP_SECRET || '',
+    secret: process.env.GROWW_SECRET || '',
   },
   angel: {
     apiKey: process.env.ANGEL_API_KEY || '',
@@ -257,6 +257,144 @@ app.get('/api/groww/expiries', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
+// SETUP PAGE — enter/test API keys from a browser form. No code, no Render
+// dashboard needed. Open: https://<your-backend>.onrender.com/setup
+// Stored in memory only — if the server restarts (rare once the keep-alive
+// pinger is set up), reopen this page and hit "Save All" once again; this
+// browser remembers what you typed so it's a single click, not retyping.
+// ─────────────────────────────────────────────────────────────────────────
+app.post('/api/config', (req, res) => {
+  const b = req.body || {};
+  const set = (obj, key, val) => { if (val !== undefined && val !== null) obj[key] = String(val).trim(); };
+  set(CFG.groww, 'apiKey', b.groww_api_key);
+  set(CFG.groww, 'totpSecret', b.groww_totp_secret);
+  set(CFG.groww, 'secret', b.groww_secret);
+  set(CFG.angel, 'apiKey', b.angel_api_key);
+  set(CFG.angel, 'clientId', b.angel_client_id);
+  set(CFG.angel, 'mpin', b.angel_mpin);
+  set(CFG.angel, 'totpSecret', b.angel_totp_secret);
+  // Force fresh login next call since creds just changed.
+  sess.groww.token = null; sess.groww.exp = 0;
+  sess.angel.jwt = null; sess.angel.exp = 0;
+  res.json({ ok: true });
+});
+
+app.get('/api/config/status', (req, res) => res.json({
+  groww_api_key: !!CFG.groww.apiKey,
+  groww_totp_secret: !!CFG.groww.totpSecret,
+  groww_secret: !!CFG.groww.secret,
+  angel_api_key: !!CFG.angel.apiKey,
+  angel_client_id: !!CFG.angel.clientId,
+  angel_mpin: !!CFG.angel.mpin,
+  angel_totp_secret: !!CFG.angel.totpSecret,
+}));
+
+app.get('/api/test/groww', async (req, res) => {
+  try { await growwLogin(); res.json({ ok: true, message: 'Groww login OK ✓' }); }
+  catch (e) { res.json({ ok: false, message: e.message }); }
+});
+
+app.get('/api/test/angel', async (req, res) => {
+  try { await angelLogin(); res.json({ ok: true, message: 'Angel login OK ✓' }); }
+  catch (e) { res.json({ ok: false, message: e.message }); }
+});
+
+const SETUP_HTML = `<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nifty Backend Setup</title>
+<style>
+  body{background:#0b0e14;color:#e6e8ee;font-family:system-ui,Segoe UI,Arial;max-width:560px;margin:0 auto;padding:20px 16px 60px}
+  h1{font-size:20px;margin:8px 0 4px}
+  p.sub{color:#8b93a7;font-size:13px;margin:0 0 20px}
+  .grp{background:#141925;border:1px solid #232a3a;border-radius:10px;padding:14px 16px;margin-bottom:14px}
+  .grp h2{font-size:14px;color:#9fb3ff;margin:0 0 10px}
+  label{display:block;font-size:12px;color:#aab2c5;margin:10px 0 4px}
+  input{width:100%;box-sizing:border-box;background:#0b0e14;border:1px solid #2a3142;color:#e6e8ee;border-radius:7px;padding:10px 11px;font-size:14px}
+  input:focus{outline:none;border-color:#5b7cff}
+  .hint{font-size:11px;color:#6b7280;margin-top:3px}
+  button{font-size:15px;font-weight:600;border:none;border-radius:8px;padding:13px 18px;cursor:pointer;width:100%}
+  .save{background:#5b7cff;color:#fff;margin-top:6px}
+  .test{background:#232a3a;color:#cfd5e6;margin-top:8px;font-size:13px;padding:10px}
+  .row2{display:flex;gap:8px}
+  .row2 button{margin-top:8px}
+  .status{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}
+  .pill{font-size:11px;padding:4px 9px;border-radius:20px;background:#232a3a;color:#9aa3b8}
+  .pill.on{background:#16331f;color:#5fd97a}
+  .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1b2233;border:1px solid #2a3142;padding:10px 18px;border-radius:8px;font-size:13px;display:none}
+  .res{font-size:13px;margin-top:8px;padding:9px 11px;border-radius:7px;display:none}
+  .res.ok{background:#0f2a17;color:#5fd97a;display:block}
+  .res.bad{background:#2a1414;color:#ff8a8a;display:block}
+</style></head><body>
+<h1>⚙️ Nifty Backend — Setup &amp; Test</h1>
+<p class="sub">Fill keys → Save All → Test. No code, no Render dashboard needed.</p>
+
+<div class="grp"><h2>Currently configured on server</h2>
+  <div class="status" id="status">loading…</div>
+</div>
+
+<div class="grp"><h2>Groww</h2>
+  <label>API Key</label><input id="g_key" placeholder="paste Groww API key">
+  <label>TOTP Secret (preferred)</label><input id="g_totp" placeholder="from Generate TOTP Token">
+  <div class="hint">groww.in/trade-api/api-keys → Generate API key → also click "Generate TOTP Token"</div>
+  <label>OR Secret (only if not using TOTP)</label><input id="g_secret" placeholder="leave blank if using TOTP above">
+  <button class="test" onclick="testOne('groww')">Test Groww</button>
+  <div class="res" id="r_groww"></div>
+</div>
+
+<div class="grp"><h2>Angel One</h2>
+  <label>API Key</label><input id="a_key" placeholder="from smartapi.angelone.in">
+  <label>Client ID</label><input id="a_client" placeholder="your Angel login ID">
+  <label>MPIN</label><input id="a_mpin" placeholder="4-digit PIN" type="password">
+  <label>TOTP Secret</label><input id="a_totp" placeholder="Angel app → Profile → Security → TOTP">
+  <button class="test" onclick="testOne('angel')">Test Angel</button>
+  <div class="res" id="r_angel"></div>
+</div>
+
+<button class="save" onclick="saveAll()">💾 Save All</button>
+<div class="toast" id="toast"></div>
+
+<script>
+const ids = {g_key:'groww_api_key',g_totp:'groww_totp_secret',g_secret:'groww_secret',
+  a_key:'angel_api_key',a_client:'angel_client_id',a_mpin:'angel_mpin',a_totp:'angel_totp_secret'};
+// prefill from this browser's last save (server holds no values back to us)
+for (const id in ids){ const v = localStorage.getItem('cfg_'+id); if(v) document.getElementById(id).value = v; }
+
+async function refreshStatus(){
+  try{
+    const r = await fetch('/api/config/status'); const d = await r.json();
+    const box = document.getElementById('status'); box.innerHTML='';
+    const labels = {groww_api_key:'Groww Key',groww_totp_secret:'Groww TOTP',groww_secret:'Groww Secret',
+      angel_api_key:'Angel Key',angel_client_id:'Angel Client',angel_mpin:'Angel MPIN',angel_totp_secret:'Angel TOTP'};
+    for (const k in labels){ const p=document.createElement('span'); p.className='pill'+(d[k]?' on':''); p.textContent=labels[k]+(d[k]?' ✓':' —'); box.appendChild(p); }
+  }catch(e){ document.getElementById('status').textContent = 'cannot reach server'; }
+}
+function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.style.display='block'; setTimeout(()=>t.style.display='none',2500); }
+
+async function saveAll(){
+  const body={};
+  for (const id in ids){ body[ids[id]] = document.getElementById(id).value; localStorage.setItem('cfg_'+id, document.getElementById(id).value); }
+  try{
+    const r = await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!r.ok) throw new Error('save failed');
+    toast('Saved ✓'); refreshStatus();
+  }catch(e){ toast('Save failed — check backend is awake'); }
+}
+
+async function testOne(which){
+  const box = document.getElementById('r_'+which);
+  box.className='res'; box.style.display='block'; box.textContent='Testing…';
+  try{
+    const r = await fetch('/api/test/'+which); const d = await r.json();
+    box.className = 'res ' + (d.ok ? 'ok' : 'bad');
+    box.textContent = d.message;
+  }catch(e){ box.className='res bad'; box.textContent='Could not reach backend'; }
+}
+refreshStatus();
+</script>
+</body></html>`;
+
+app.get('/setup', (req, res) => res.type('html').send(SETUP_HTML));
+
 app.get('/api/health', (req, res) => res.json({
   ok: true,
   groww_configured: !!CFG.groww.apiKey,
