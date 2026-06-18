@@ -59,8 +59,16 @@ const sess = {
   angel: { jwt: null, feed: null, exp: 0 },
 };
 
-function genTOTP(secret) {
-  return speakeasy.totp({ secret, encoding: 'base32' });
+function genTOTP(secret, label) {
+  const clean = String(secret || '').replace(/\s/g, '').toUpperCase();
+  if (!/^[A-Z2-7]+=*$/.test(clean)) {
+    throw new Error(
+      `${label || 'TOTP secret'} doesn't look like a real TOTP secret (should be only ` +
+      `letters A-Z and digits 2-7, no dots or dashes). Looks like an API key/token got ` +
+      `pasted into the TOTP box instead — go back to "Generate TOTP Token" and copy that value.`
+    );
+  }
+  return speakeasy.totp({ secret: clean, encoding: 'base32' });
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -72,7 +80,7 @@ async function growwLogin() {
 
   let body;
   if (CFG.groww.totpSecret) {
-    body = { key_type: 'totp', totp: genTOTP(CFG.groww.totpSecret) };
+    body = { key_type: 'totp', totp: genTOTP(CFG.groww.totpSecret, 'Groww TOTP Secret') };
   } else if (CFG.groww.secret) {
     const ts = Math.floor(Date.now() / 1000).toString();
     const checksum = crypto.createHash('sha256').update(CFG.groww.secret + ts).digest('hex');
@@ -132,7 +140,7 @@ async function angelLogin() {
   if (!CFG.angel.apiKey || !CFG.angel.clientId || !CFG.angel.mpin || !CFG.angel.totpSecret) {
     throw new Error('ANGEL_API_KEY / ANGEL_CLIENT_ID / ANGEL_MPIN / ANGEL_TOTP_SECRET not all set on server');
   }
-  const totp = genTOTP(CFG.angel.totpSecret);
+  const totp = genTOTP(CFG.angel.totpSecret, 'Angel TOTP Secret');
   const r = await axios.post(
     `${ANGEL_BASE}/rest/auth/angelbroking/user/v1/loginByPassword`,
     { clientcode: CFG.angel.clientId, password: CFG.angel.mpin, totp },
