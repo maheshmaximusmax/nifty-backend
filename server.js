@@ -38,7 +38,9 @@ const CFG = {
   groww: {
     apiKey: process.env.GROWW_API_KEY || '',
     totpSecret: process.env.GROWW_TOTP_SECRET || '',
+    totpApiKey: process.env.GROWW_TOTP_API_KEY || '',
     secret: process.env.GROWW_SECRET || '',
+    manualToken: process.env.GROWW_ACCESS_TOKEN || '',
   },
   angel: {
     apiKey: process.env.ANGEL_API_KEY || '',
@@ -75,22 +77,30 @@ function genTOTP(secret, label) {
 // GROWW AUTH
 // ─────────────────────────────────────────────────────────────────────────
 async function growwLogin() {
-  if (sess.groww.token && Date.now() < sess.groww.exp) return sess.groww.token;
-  if (!CFG.groww.apiKey) throw new Error('GROWW_API_KEY not set on server');
+  // Manual Access Token (copy-pasted from Groww's website directly) — simplest
+  // path, guaranteed to work, just needs re-pasting once a day (~6 AM reset).
+  if (CFG.groww.manualToken) return CFG.groww.manualToken;
 
-  let body;
+  let body, authKey;
   if (CFG.groww.totpSecret) {
     body = { key_type: 'totp', totp: genTOTP(CFG.groww.totpSecret, 'Groww TOTP Secret') };
+    // Groww's TOTP flow authenticates with the token from the separate "TOTP"
+    // entry on the dashboard, NOT the regular API Key — using the wrong one
+    // here is exactly what produces a Groww-side "Invalid type provided" error.
+    authKey = CFG.groww.totpApiKey || CFG.groww.apiKey;
+    if (!authKey) throw new Error('Set Groww TOTP Token or API Key on server');
   } else if (CFG.groww.secret) {
     const ts = Math.floor(Date.now() / 1000).toString();
     const checksum = crypto.createHash('sha256').update(CFG.groww.secret + ts).digest('hex');
     body = { key_type: 'approval', checksum, timestamp: ts };
+    authKey = CFG.groww.apiKey;
+    if (!authKey) throw new Error('GROWW_API_KEY not set on server');
   } else {
     throw new Error('Set GROWW_TOTP_SECRET or GROWW_SECRET on server');
   }
 
   const r = await axios.post(`${GROWW_BASE}/token/api/access`, body, {
-    headers: { Authorization: `Bearer ${CFG.groww.apiKey}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${authKey}`, 'Content-Type': 'application/json' },
     validateStatus: () => true,
   });
   if (r.status !== 200 || !r.data?.token) {
@@ -110,9 +120,13 @@ async function growwGet(path, params) {
   const token = await growwLogin();
   const r = await axios.get(`${GROWW_BASE}${path}`, { params, headers: growwHeaders(token), validateStatus: () => true });
   if (r.status === 401) {
+    if (CFG.groww.manualToken) {
+      throw new Error('Groww Access Token has expired (resets ~6 AM daily) — go to /setup and paste a fresh one');
+    }
     sess.groww.token = null;
     const t2 = await growwLogin();
     const r2 = await axios.get(`${GROWW_BASE}${path}`, { params, headers: growwHeaders(t2), validateStatus: () => true });
+    if (r2.status === 401) throw new Error('Groww still rejecting after re-login (401) — check key/secret/TOTP values at /setup');
     return r2.data;
   }
   return r.data;
@@ -276,7 +290,9 @@ app.post('/api/config', (req, res) => {
   const set = (obj, key, val) => { if (val !== undefined && val !== null) obj[key] = String(val).trim(); };
   set(CFG.groww, 'apiKey', b.groww_api_key);
   set(CFG.groww, 'totpSecret', b.groww_totp_secret);
+  set(CFG.groww, 'totpApiKey', b.groww_totp_api_key);
   set(CFG.groww, 'secret', b.groww_secret);
+  set(CFG.groww, 'manualToken', b.groww_manual_token);
   set(CFG.angel, 'apiKey', b.angel_api_key);
   set(CFG.angel, 'clientId', b.angel_client_id);
   set(CFG.angel, 'mpin', b.angel_mpin);
@@ -290,7 +306,9 @@ app.post('/api/config', (req, res) => {
 app.get('/api/config/status', (req, res) => res.json({
   groww_api_key: !!CFG.groww.apiKey,
   groww_totp_secret: !!CFG.groww.totpSecret,
+  groww_totp_api_key: !!CFG.groww.totpApiKey,
   groww_secret: !!CFG.groww.secret,
+  groww_manual_token: !!CFG.groww.manualToken,
   angel_api_key: !!CFG.angel.apiKey,
   angel_client_id: !!CFG.angel.clientId,
   angel_mpin: !!CFG.angel.mpin,
@@ -298,13 +316,21 @@ app.get('/api/config/status', (req, res) => res.json({
 }));
 
 app.get('/api/test/groww', async (req, res) => {
-  try { await growwLogin(); res.json({ ok: true, message: 'Groww login OK ✓' }); }
-  catch (e) { res.json({ ok: false, message: e.message }); }
+  try {
+    await growwLogin();
+    const d = await growwGet('/live-data/quote', { exchange: 'NSE', segment: 'CASH', trading_symbol: 'NIFTY' });
+    if (!d || d.status !== 'SUCCESS') throw new Error('Logged in, but data call failed: ' + JSON.stringify(d).slice(0, 200));
+    res.json({ ok: true, message: `Groww OK ✓ — NIFTY spot right now: ${d.payload?.last_price ?? '?'}` });
+  } catch (e) { res.json({ ok: false, message: e.message }); }
 });
 
 app.get('/api/test/angel', async (req, res) => {
-  try { await angelLogin(); res.json({ ok: true, message: 'Angel login OK ✓' }); }
-  catch (e) { res.json({ ok: false, message: e.message }); }
+  try {
+    await angelLogin();
+    const d = await angelGet('/rest/secure/angelbroking/user/v1/getProfile', {});
+    if (!d || d.status !== true) throw new Error('Logged in, but profile call failed: ' + JSON.stringify(d).slice(0, 200));
+    res.json({ ok: true, message: `Angel OK ✓ — connected as ${d.data?.name ?? d.data?.clientcode ?? 'account confirmed'}` });
+  } catch (e) { res.json({ ok: false, message: e.message }); }
 });
 
 const SETUP_HTML = `<!doctype html><html><head><meta charset="utf-8">
@@ -340,11 +366,18 @@ const SETUP_HTML = `<!doctype html><html><head><meta charset="utf-8">
   <div class="status" id="status">loading…</div>
 </div>
 
+<div class="grp" style="border-color:#3a4a2a"><h2 style="color:#9fdb7a">⚡ Manual Access Token — easiest, use this first</h2>
+  <label>Access Token</label><input id="g_manual" placeholder="paste the Access Token from Groww's API key dashboard">
+  <div class="hint">groww.in/trade-api/api-keys → click any key → "Access Token" box → copy → paste here. Resets ~6 AM daily — when option chain stops loading in the morning, just come back here and paste a fresh one. No checksum, no TOTP, just works.</div>
+</div>
+
 <div class="grp"><h2>Groww</h2>
   <label>API Key</label><input id="g_key" placeholder="paste Groww API key">
   <div class="hint">groww.in/trade-api/api-keys → Generate API key → copy the value labeled "API Key"</div>
+  <label>TOTP Token (the key, not the secret) — only needed if using TOTP below</label><input id="g_totp_key" placeholder="from the SEPARATE 'Generate TOTP Token' entry — different value than API Key above">
+  <div class="hint">Important: Groww's TOTP login needs ITS OWN token as the auth key, not your regular API Key. On the API key dashboard, open the entry with type "TOTP" (not the API key+secret one) and copy its token value here.</div>
   <label>TOTP Secret — preferred, use this one</label><input id="g_totp" placeholder="e.g. ABCDEFGHIJKLMNOPQRSTUVWXYZ234567">
-  <div class="hint">Same page → separate button "Generate TOTP Token" (NOT the API key button) → copy that value here. Shape: all CAPS letters, ~32 characters, no spaces.</div>
+  <div class="hint">Same TOTP entry → the short value below the QR code. Shape: all CAPS letters, ~32 characters, no spaces.</div>
   <label>OR Secret — skip this, leave blank if TOTP above is filled</label><input id="g_secret" placeholder="only if NOT using TOTP">
   <div class="hint">This is the value labeled "Secret" next to your API Key (different from the TOTP one above). Only fill this if you didn't generate a TOTP token.</div>
   <button class="test" onclick="testOne('groww')">Test Groww</button>
@@ -365,7 +398,7 @@ const SETUP_HTML = `<!doctype html><html><head><meta charset="utf-8">
 <div class="toast" id="toast"></div>
 
 <script>
-const ids = {g_key:'groww_api_key',g_totp:'groww_totp_secret',g_secret:'groww_secret',
+const ids = {g_manual:'groww_manual_token', g_key:'groww_api_key',g_totp:'groww_totp_secret',g_totp_key:'groww_totp_api_key',g_secret:'groww_secret',
   a_key:'angel_api_key',a_client:'angel_client_id',a_mpin:'angel_mpin',a_totp:'angel_totp_secret'};
 // prefill from this browser's last save (server holds no values back to us)
 for (const id in ids){ const v = localStorage.getItem('cfg_'+id); if(v) document.getElementById(id).value = v; }
@@ -374,7 +407,7 @@ async function refreshStatus(){
   try{
     const r = await fetch('/api/config/status'); const d = await r.json();
     const box = document.getElementById('status'); box.innerHTML='';
-    const labels = {groww_api_key:'Groww Key',groww_totp_secret:'Groww TOTP',groww_secret:'Groww Secret',
+    const labels = {groww_manual_token:'Groww Access Token',groww_api_key:'Groww Key',groww_totp_secret:'Groww TOTP Secret',groww_totp_api_key:'Groww TOTP Key',groww_secret:'Groww Secret',
       angel_api_key:'Angel Key',angel_client_id:'Angel Client',angel_mpin:'Angel MPIN',angel_totp_secret:'Angel TOTP'};
     for (const k in labels){ const p=document.createElement('span'); p.className='pill'+(d[k]?' on':''); p.textContent=labels[k]+(d[k]?' ✓':' —'); box.appendChild(p); }
   }catch(e){ document.getElementById('status').textContent = 'cannot reach server'; }
