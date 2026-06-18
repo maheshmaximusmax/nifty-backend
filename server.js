@@ -76,10 +76,17 @@ function genTOTP(secret, label) {
 // ─────────────────────────────────────────────────────────────────────────
 // GROWW AUTH
 // ─────────────────────────────────────────────────────────────────────────
+let growwCooldownUntil = 0;
+
 async function growwLogin() {
   // Manual Access Token (copy-pasted from Groww's website directly) — simplest
   // path, guaranteed to work, just needs re-pasting once a day (~6 AM reset).
   if (CFG.groww.manualToken) return CFG.groww.manualToken;
+
+  if (Date.now() < growwCooldownUntil) {
+    const waitMin = Math.ceil((growwCooldownUntil - Date.now()) / 60000);
+    throw new Error(`Groww rate-limited earlier — waiting it out, ~${waitMin} min left. Not retrying automatically to avoid making it worse.`);
+  }
 
   let body, authKey;
   if (CFG.groww.totpSecret) {
@@ -103,6 +110,10 @@ async function growwLogin() {
     headers: { Authorization: `Bearer ${authKey}`, 'Content-Type': 'application/json' },
     validateStatus: () => true,
   });
+  if (r.status === 429) {
+    growwCooldownUntil = Date.now() + 10 * 60 * 1000; // back off 10 min, don't hammer further
+    throw new Error('Groww login failed: ' + JSON.stringify(r.data));
+  }
   if (r.status !== 200 || !r.data?.token) {
     throw new Error('Groww login failed: ' + JSON.stringify(r.data));
   }
@@ -441,6 +452,15 @@ refreshStatus();
 </body></html>`;
 
 app.get('/setup', (req, res) => res.type('html').send(SETUP_HTML));
+
+// Reports the public IP this server is actually calling out from — paste this
+// exact value into Groww/Angel's "static IP" / IP whitelist field.
+app.get('/api/myip', async (req, res) => {
+  try {
+    const r = await axios.get('https://api.ipify.org?format=json', { timeout: 5000 });
+    res.json({ ip: r.data.ip });
+  } catch (e) { res.status(500).json({ error: 'Could not detect IP: ' + e.message }); }
+});
 
 app.get('/api/health', (req, res) => res.json({
   ok: true,
