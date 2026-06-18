@@ -334,18 +334,21 @@ const SETUP_HTML = `<!doctype html><html><head><meta charset="utf-8">
 
 <div class="grp"><h2>Groww</h2>
   <label>API Key</label><input id="g_key" placeholder="paste Groww API key">
-  <label>TOTP Secret (preferred)</label><input id="g_totp" placeholder="from Generate TOTP Token">
-  <div class="hint">groww.in/trade-api/api-keys → Generate API key → also click "Generate TOTP Token"</div>
-  <label>OR Secret (only if not using TOTP)</label><input id="g_secret" placeholder="leave blank if using TOTP above">
+  <div class="hint">groww.in/trade-api/api-keys → Generate API key → copy the value labeled "API Key"</div>
+  <label>TOTP Secret — preferred, use this one</label><input id="g_totp" placeholder="e.g. ABCDEFGHIJKLMNOPQRSTUVWXYZ234567">
+  <div class="hint">Same page → separate button "Generate TOTP Token" (NOT the API key button) → copy that value here. Shape: all CAPS letters, ~32 characters, no spaces.</div>
+  <label>OR Secret — skip this, leave blank if TOTP above is filled</label><input id="g_secret" placeholder="only if NOT using TOTP">
+  <div class="hint">This is the value labeled "Secret" next to your API Key (different from the TOTP one above). Only fill this if you didn't generate a TOTP token.</div>
   <button class="test" onclick="testOne('groww')">Test Groww</button>
   <div class="res" id="r_groww"></div>
 </div>
 
 <div class="grp"><h2>Angel One</h2>
   <label>API Key</label><input id="a_key" placeholder="from smartapi.angelone.in">
-  <label>Client ID</label><input id="a_client" placeholder="your Angel login ID">
+  <label>Client ID</label><input id="a_client" placeholder="e.g. A123456 (your Angel login ID)">
   <label>MPIN</label><input id="a_mpin" placeholder="4-digit PIN" type="password">
-  <label>TOTP Secret</label><input id="a_totp" placeholder="Angel app → Profile → Security → TOTP">
+  <label>TOTP Secret</label><input id="a_totp" placeholder="e.g. ABCDEFGHIJKLMNOPQRSTUVWXYZ234567">
+  <div class="hint">Angel One app → Profile → Settings → look for "TOTP"/external authenticator setup → copy the manual setup key (NOT the 6-digit code, the long letters-only key). Same shape as Groww's TOTP above.</div>
   <button class="test" onclick="testOne('angel')">Test Angel</button>
   <div class="res" id="r_angel"></div>
 </div>
@@ -370,20 +373,23 @@ async function refreshStatus(){
 }
 function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.style.display='block'; setTimeout(()=>t.style.display='none',2500); }
 
-async function saveAll(){
+async function doSave(){
   const body={};
   for (const id in ids){ body[ids[id]] = document.getElementById(id).value; localStorage.setItem('cfg_'+id, document.getElementById(id).value); }
-  try{
-    const r = await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    if(!r.ok) throw new Error('save failed');
-    toast('Saved ✓'); refreshStatus();
-  }catch(e){ toast('Save failed — check backend is awake'); }
+  const r = await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!r.ok) throw new Error('save failed');
+  refreshStatus();
+}
+async function saveAll(){
+  try{ await doSave(); toast('Saved ✓'); }
+  catch(e){ toast('Save failed — check backend is awake'); }
 }
 
 async function testOne(which){
   const box = document.getElementById('r_'+which);
-  box.className='res'; box.style.display='block'; box.textContent='Testing…';
+  box.className='res'; box.style.display='block'; box.textContent='Saving + testing…';
   try{
+    await doSave();
     const r = await fetch('/api/test/'+which); const d = await r.json();
     box.className = 'res ' + (d.ok ? 'ok' : 'bad');
     box.textContent = d.message;
